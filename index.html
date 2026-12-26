@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>Программирование WeDo 2.0</title>
+  <title>Программирование роботов</title>
   <style>/* Нейтральный, чистый, минималистичный интерфейс.
    Белое рабочее пространство, светло-серые панели, яркие цветные блоки. */
 
@@ -1412,7 +1412,7 @@ button:focus-visible{outline:3px solid #3884ee;outline-offset:2px}
       </div>
 
       <div class="top-group">
-        <button id="btn-bt" class="icon-btn bt-btn" type="button" title="Подключить WeDo 2.0 через Bluetooth" aria-label="Подключить Bluetooth"></button>
+        <button id="btn-bt" class="icon-btn bt-btn" type="button" title="Подключить смарт-хаб через Bluetooth" aria-label="Подключить Bluetooth"></button>
         <button id="hub-indicator-btn" class="status-pill" type="button" title="Состояние смарт-хаба и портов">
           <span id="bt-dot" class="status-dot" data-state="disconnected"></span>
           <span id="bt-status-text" class="status-text">Не подключён</span>
@@ -2373,7 +2373,7 @@ class HubController {
     this.driver.on('status', (info) => {
       this.connectionState = info.state;
       if (info.state === 'connected') {
-        this.deviceName = info.name || 'WeDo 2.0';
+        this.deviceName = (info.name || '').replace(/(?:LEGO(?:®)?(?: Education)?|WeDo|Лего|Ведо)(?:\s*2(?:\.0)?)?/gi, '').trim() || 'Смарт-хаб';
         this.batteryLevel = info.battery ?? null;
       } else if (info.state === 'disconnected') {
         this.deviceName = '';
@@ -4506,7 +4506,7 @@ function loadAutosave() {
   return null;
 }
 
-function exportProjectToJsonFile(blocks, filename = 'program-wedo2.json') {
+function exportProjectToJsonFile(blocks, filename = 'program.json') {
   const payload = {
     version: 1,
     exportedAt: new Date().toISOString(),
@@ -5811,7 +5811,7 @@ class App {
     });
 
     this.els.btnSave.addEventListener('click', () => {
-      exportProjectToJsonFile(this.workspace.getBlocks(), 'program-wedo2.json');
+      exportProjectToJsonFile(this.workspace.getBlocks(), 'program.json');
       this.showToast('Программа сохранена в файл JSON.', 'info', 2500);
     });
 
@@ -5859,7 +5859,7 @@ class App {
         try {
           if (await this.hub.connect()) this._toggleHubPopover(true);
         } catch (err) {
-          this.showToast(err?.message || 'Не удалось подключиться к WeDo 2.0.', 'error', 5000);
+          this.showToast(err?.message || 'Не удалось подключиться к смарт-хабу.', 'error', 5000);
         }
       }
     });
