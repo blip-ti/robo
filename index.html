@@ -1397,6 +1397,26 @@ button:focus-visible{outline:3px solid #3884ee;outline-offset:2px}
 @media(min-width:900px){.bottom-bar{margin:0 14px 12px;border:1px solid #dae5f4;border-radius:26px}#palette-blocks{padding-top:10px}}
 @media(max-width:550px){.top-group:first-child{padding:0;border:none;gap:1px;background:none}.top-group .bar-divider{display:none}#category-tabs{padding-inline:9px;gap:5px}.cat-tab{border-radius:11px}#btn-run,#btn-stop{border-radius:11px}}
 @media(prefers-reduced-motion:reduce){button{transition:none!important}}
+#hub-popover{width:min(405px,calc(100% - 24px));right:12px;padding:15px;overflow:auto;max-height:calc(100% - 24px)}
+#hub-popover .hub-popover-head{margin-bottom:5px}
+#hub-popover .hub-popover-title{font-size:17px}
+#fleet-hint{margin:5px 0 12px;color:#51627a;font-size:13px;line-height:1.4}
+#fleet-list{display:grid;gap:8px;max-height:36vh;overflow-y:auto;overscroll-behavior:contain}
+.fleet-card{padding:10px 12px;border:1px solid #dce5f2;background:#f6f9fe;border-radius:14px;font-size:12px}
+.fleet-line{display:flex;align-items:center;gap:8px}
+.fleet-line b{background:#e2ebff;color:#275bc4;padding:5px;border-radius:8px}
+.fleet-line strong{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;font-size:13px}
+.fleet-line span{color:#985104;font-weight:600}
+.fleet-card[data-online=true] span{color:#087356}
+.fleet-ports{white-space:pre-wrap;line-height:1.5;color:#405471;margin:6px 0}
+.fleet-line button{font:inherit;font-weight:600;color:#2056b3;background:white;border:1px solid #d4dfef;border-radius:8px;padding:6px 8px;cursor:pointer}
+.fleet-line .drop-hub{margin-left:auto;color:#ad3548}
+.fleet-line button[aria-pressed=true]{color:#076b51;border-color:#b9e6d9;background:#e6faf2;opacity:1}
+.fleet-line button:disabled{cursor:default}
+#hub-popover .hub-actions{margin-top:10px}
+#hub-popover button:focus-visible{outline:2px solid #175ce0}
+@media(max-width:680px){#hub-indicator-btn{width:auto;padding:5px;gap:4px}#bt-status-text{display:inline;font-size:11px}}
+
 </style>
 </head>
 <body>
@@ -1447,15 +1467,11 @@ button:focus-visible{outline:3px solid #3884ee;outline-offset:2px}
           <span id="hub-name" class="hub-popover-title">Смарт-хаб не подключён</span>
           <button id="hub-popover-close" class="mini-close-btn" type="button" aria-label="Закрыть"></button>
         </div>
-        <div class="hub-grid">
-          <div class="hub-row"><span>Заряд</span><strong id="hub-battery">—</strong></div>
-          <div class="hub-row"><span>Порт 1</span><strong id="hub-port-1">Определяю…</strong></div>
-          <div class="hub-row"><span>Порт 2</span><strong id="hub-port-2">Определяю…</strong></div>
-          <div class="hub-row"><span>Расстояние (0–10)</span><strong id="hub-dist">—</strong></div>
-          <div class="hub-row"><span>Наклон</span><strong id="hub-tilt">—</strong></div>
-        </div><div class="hub-actions">
-          <button id="hub-reconnect-btn" class="popover-btn is-primary" type="button">Подключить</button>
-          <button id="hub-disconnect-btn" class="popover-btn" type="button" disabled>Отключить</button>
+        <p id="fleet-hint"></p>
+        <div id="fleet-list"></div>
+        <div class="hub-actions">
+          <button type="button" class="popover-btn is-primary" id="fleet-add">+ Добавить хаб</button>
+          <button type="button" class="popover-btn" id="fleet-drop">Отключить все</button>
         </div>
       </div>
 
@@ -1871,6 +1887,7 @@ class WeDo2BLE {
         ],
       });
 
+      this.checkChoice?.(device);
       this.device = device;
       this.device.removeEventListener('gattserverdisconnected', this._boundOnDisconnected);
       this.device.addEventListener('gattserverdisconnected', this._boundOnDisconnected);
@@ -2752,6 +2769,7 @@ class ProgramInterpreter {
    * Запускает все цепочки, начинающиеся с блока «Старт».
    */
   runAll(blocks, startId = null) {
+    if(this.hub.busy) return false;
     this.stop();
     this.currentBlocks = blocks;
     this.hub.driver._log('Пуск · ' + blocks.length + ' блоков');
@@ -2781,6 +2799,7 @@ class ProgramInterpreter {
    * Запускает цепочки, реагирующие на нажатие клавиши.
    */
   triggerKey(keyCode, blocks) {
+    if(this.hub.busy) return;
     this.currentBlocks = blocks;
     const hats = blocks.filter((b) => b.type === 'event_key' && b.params?.key === keyCode);
     if (hats.length === 0) return;
@@ -3044,13 +3063,7 @@ class ProgramInterpreter {
       case 'motor_both': {
         const p1 = Math.max(-10, Math.min(10, Number(p.p1) || 0));
         const p2 = Math.max(-10, Math.min(10, Number(p.p2) || 0));
-        const targets = await this.hub._resolveMotorPorts('both');
-        for (const n of targets) {
-          if (!this._isAlive(myRunId)) return;
-          const speed = n === 1 ? p1 : p2;
-          if (!speed) await this.hub.motorOff(n);
-          else await this.hub.motorOn(n, Math.sign(speed), Math.abs(speed));
-        }
+        await this.hub.drivePair(p1,p2);
         await this._sleep(60, myRunId);
         return;
       }
@@ -5574,9 +5587,124 @@ class WorkspaceEditor {
 
 
 
+// A single interpreter broadcasts outputs. Only the selected hub supplies inputs.
+class HubGroup {
+  constructor() {
+    this.members = [];
+    this.idle = new HubController();
+    this.selected = null;
+    this.busy = false;
+    this.epoch = 0;
+    this.change = () => {};
+  }
+  get online() { return this.members.filter(m => m.hub.isConnected()); }
+  get source() { return (this.online.find(m => m === this.selected) || this.online[0])?.hub || this.idle; }
+  get ports() { return this.source.ports; }
+  get sensors() { return this.source.sensors; }
+  get motors() { return this.online.flatMap(m => Object.values(m.hub.motors)); }
+  get driver() { return this.source.driver; }
+  isConnected() { return this.online.length > 0; }
+  isSupported() { return this.idle.isSupported(); }
+  isMoving() { return this.motors.some(m => m.running); }
+  getDistance() { return this.source.getDistance(); }
+  getTilt() { return this.source.getTilt(); }
+  isTilt(code) { return this.source.isTilt(code); }
+  isAnyTiltChange(time) { return this.source.isAnyTiltChange(time); }
+  isMotionDetected() { return this.source.isMotionDetected(); }
+  isObjectApproaching() { return this.source.isObjectApproaching(); }
+  isObjectReceding() { return this.source.isObjectReceding(); }
+
+  async connect(existing = null) {
+    if (this.busy || this.isMoving()) return false;
+    if (existing && (!this.members.includes(existing) || existing.hub.isConnected())) return false;
+    if (!existing && this.members.length >= 10) throw new Error('В списке уже 10 хабов. Уберите отключённый хаб.');
+    const m = existing || {hub:new HubController(), number:1};
+    if (!existing) {
+      while (this.members.some(other => other.number === m.number)) m.number++;
+      this.members.push(m);
+      m.off = m.hub.onChange(event => {
+        if (event.type !== 'debug') this.change(m,event);
+      });
+      m.hub.driver.checkChoice = device => {
+        const duplicate = this.members.find(other => other !== m && (other.hub.driver.device === device || (device.id && other.hub.driver.device?.id === device.id)));
+        if (duplicate) throw new Error('Этот хаб уже в списке под номером ' + duplicate.number);
+      };
+    }
+    this.busy = true;
+    this.change(m,{type:'list'});
+    let ok=false;
+    try {
+      ok=existing ? await m.hub.reconnect() : await m.hub.connect();
+      if (ok) {
+        m.name=m.hub.deviceName;
+        if (!this.selected?.hub.isConnected()) this.selected=this.online[0] || m;
+      }
+      return ok;
+    } finally {
+      if (!ok && !existing) this.forget(m);
+      this.busy=false;
+      this.change(m,{type:'list'});
+    }
+  }
+  forget(m) {
+    m.off();
+    const d=m.hub.driver;
+    d.device?.removeEventListener('gattserverdisconnected',d._boundOnDisconnected);
+    this.members=this.members.filter(other=>other!==m);
+    if (this.selected===m) this.selected=this.online[0] || null;
+  }
+  async remove(list) {
+    if (this.busy) return;
+    this.busy=true;
+    this.change(null,{type:'list'});
+    try {
+      await Promise.all(list.map(async m=>{
+        await m.hub.driver._writeQueue.catch(()=>{});
+        this.forget(m);
+        m.hub.disconnect();
+      }));
+    } finally { this.busy=false; this.change(null,{type:'list'}); }
+  }
+  async stopAllMotors() {
+    this.epoch++;
+    const results=await Promise.allSettled(this.online.map(m=>m.hub.stopAllMotors()));
+    if(results.some(r=>r.status==='rejected')) throw new Error('Не все хабы подтвердили остановку. Проверьте моторы.');
+  }
+  async send(operation,port) {
+    const group=this.online, epoch=this.epoch;
+    if (!group.length) throw new Error('Подключите смарт-хаб');
+    const each = fn => Promise.all(group.map(async m=>{
+      try { return await fn(m.hub); }
+      catch(e) { throw new Error('Хаб №'+m.number+' · '+e.message); }
+    }));
+    // Validate every motor before any member starts. Stop cancels pending checks.
+    if (port!==undefined) await each(h=>h._resolveMotorPorts(port));
+    if (epoch!==this.epoch) return;
+    if (group.some(m=>!m.hub.isConnected())) throw new Error('Состав группы изменился. Повторите запуск.');
+    await each(operation);
+  }
+  motorOn(port,...args) {return this.send(h=>h.motorOn(port,...args),port ?? 'auto');}
+  motorOff(port) {return this.send(h=>h.motorOff(port));}
+  setMotorDirection(port,v) {return this.send(h=>h.setMotorDirection(port,v),port ?? 'auto');}
+  setMotorPowerLevel(port,v) {return this.send(h=>h.setMotorPowerLevel(port,v),port ?? 'auto');}
+  setLedColor(v) {return this.send(h=>h.setLedColor(v));}
+  turnOffLed() {return this.send(h=>h.turnOffLed());}
+  async drivePair(p1,p2) {
+    const epoch=this.epoch;
+    await this.send(async h=>{
+      for (const n of await h._resolveMotorPorts('both')) {
+        if (this.epoch!==epoch) return;
+        const speed=n===1?p1:p2;
+        if (speed) await h.motorOn(n,Math.sign(speed),Math.abs(speed));
+        else await h.motorOff(n);
+      }
+    },'both');
+  }
+}
+
 class App {
   constructor() {
-    this.hub = new HubController();
+    this.hub = new HubGroup();
     this.sound = new SoundEngine();
     this.history = new HistoryManager(60);
     this.activeCategory = 'events';
@@ -5608,13 +5736,10 @@ class App {
       hubIndicatorBtn: document.getElementById('hub-indicator-btn'),
       hubCloseBtn: document.getElementById('hub-popover-close'),
       hubName: document.getElementById('hub-name'),
-      hubBattery: document.getElementById('hub-battery'),
-      hubPort1: document.getElementById('hub-port-1'),
-      hubPort2: document.getElementById('hub-port-2'),
-      hubDist: document.getElementById('hub-dist'),
-      hubTilt: document.getElementById('hub-tilt'),
-      hubReconnectBtn: document.getElementById('hub-reconnect-btn'),
-      hubDisconnectBtn: document.getElementById('hub-disconnect-btn'),
+      list: document.getElementById('fleet-list'),
+      addHub: document.getElementById('fleet-add'),
+      dropAll: document.getElementById('fleet-drop'),
+      hint: document.getElementById('fleet-hint'),
       photoInput: document.getElementById('photo-input'),
       displayStage: document.getElementById('display-stage'),
       displayStageClose: document.getElementById('display-stage-close'),
@@ -5731,6 +5856,7 @@ class App {
 
   _updateRunningUI(running) {
     this.els.btnRun.classList.toggle('is-active', running);
+    this._refreshHubUI();
   }
 
   _renderCategories() {
@@ -5887,38 +6013,26 @@ class App {
       }
     });
 
-    this.els.btnBt.addEventListener('click', async () => {
-      if (this.hub.isConnected()) {
-        this._toggleHubPopover();
-      } else {
-        try {
-          if (await this.hub.connect()) this._toggleHubPopover(true);
-        } catch (err) {
-          this.showToast(err?.message || 'Не удалось подключиться к смарт-хабу.', 'error', 5000);
-        }
-      }
+    this.els.btnBt.addEventListener('click', () => {
+      if (this.hub.members.length) this._toggleHubPopover();
+      else this._connectHub();
     });
 
     this.els.hubIndicatorBtn.addEventListener('click', () => this._toggleHubPopover());
     this.els.hubCloseBtn.addEventListener('click', () => this._toggleHubPopover(false));
 
     window.addEventListener('pagehide',()=>this.interpreter.stop());
-    this.els.hubReconnectBtn.addEventListener('click', async () => {
-      await this.hub.reconnect();
-    });
-
-    this.els.hubDisconnectBtn.addEventListener('click', async () => {
+    this.els.addHub.addEventListener('click',()=>this._connectHub());
+    this.els.dropAll.addEventListener('click',()=>{
       this.interpreter.stop();
-      await this.hub.driver._writeQueue.catch(() => {});
-      this.hub.disconnect();
-      this._toggleHubPopover(false);
+      this.hub.remove([...this.hub.members]);
     });
 
     this.els.btnRun.addEventListener('click', () => {
       if (!this.hub.isConnected() && this.workspace.blocks.some(b=>b.type.startsWith('motor_'))) {
         this.showToast('Смарт-хаб не подключён. Команды для робота не отправятся.', 'warn', 3500);
       }
-      this._toggleHubPopover(false);
+      if(this.hub.members.length<2) this._toggleHubPopover(false);
       this._closePicker();this.interpreter.runAll(this.workspace.getBlocks());
     });
 
@@ -5989,59 +6103,101 @@ class App {
     });
   }
 
-  _bindHub() {
-    this.hub.onChange((event) => {
-      this._refreshHubUI();
+  _groupLocked() { return this.interpreter.isRunning() || this.hub.isMoving(); }
 
-      if(event.type==='port' && !event.attached && this.interpreter.isRunning()){
+  async _connectHub(member = null) {
+    this._toggleHubPopover(true);
+    if (this._groupLocked()) return this.showToast('Сначала остановите программу и моторы.', 'warn');
+    try {
+      if (await this.hub.connect(member)) this.showToast('Подключено хабов: ' + this.hub.online.length,'info',2200);
+    } catch (e) { this.showToast(e.message || 'Ошибка подключения','error',5000); }
+  }
+
+  _bindHub() {
+    this.hub.change = (member,event) => {
+      if (event.type==='disconnect' && event.unexpected) {
+        if (this.hub.selected===member) this.hub.selected=this.hub.online[0] || null;
         this.interpreter.stop();
-        this.showToast('Устройство отключено. Программа остановлена.', 'warn');
-      }
-      if (event.type === 'disconnect' && event.unexpected) {
+        this.showToast('Потеряна связь с хабом №'+member.number+'. Остальным отправлен стоп. Проверьте мотор отключённого хаба.', 'error',7000);
+      } else if (event.type==='port' && !event.attached && this._groupLocked()) {
         this.interpreter.stop();
-        this.showToast(
-          'Соединение со смарт-хабом потеряно. Программа остановлена.',
-          'error',
-          6000
-        );
-      } else if (event.type === 'error' && event.message) {
-        this.showToast(event.message, 'error', 5000);
-      } else if (event.type === 'status' && event.state === 'connected') {
-        this.showToast(`Подключено: ${this.hub.deviceName}`, 'info', 2800);
+        this.showToast('Хаб №'+member.number+' · Устройство отключено. Программа остановлена.', 'warn');
+      } else if (event.type==='error' && event.message) {
+        this.showToast('Хаб №'+member.number+' · '+event.message,'error',5000);
       }
-    });
+      if (!this.pendingHubFrame) this.pendingHubFrame=requestAnimationFrame(()=>{
+        this.pendingHubFrame=0;
+        this._refreshHubUI();
+      });
+    };
     this._refreshHubUI();
   }
 
-  _refreshHubUI() {
-    const snap = this.hub.getStatusSnapshot();
-    this.els.btDot.dataset.state = snap.state;
-    this.els.btnBt.classList.toggle('is-connected', snap.state === 'connected');
-    this.els.btnBt.classList.toggle('is-connecting', snap.state === 'connecting');
-
-    if (snap.state === 'connected') {
-      this.els.btStatusText.textContent = [1,2].map(n=>n+' · '+({1:'Мотор',34:'Наклон',35:'Движение'}[snap.ports[n].type] || '—')).join('   ');
-    } else if (snap.state === 'connecting') {
-      this.els.btStatusText.textContent = 'Поиск…';
-    } else {
-      this.els.btStatusText.textContent = 'Не подключён';
-    }
-
-    this.els.hubName.textContent = snap.state === 'connected' ? snap.name : 'Смарт-хаб не подключён';
-    this.els.hubBattery.textContent = snap.battery !== null ? `${snap.battery}%` : '—';
-    for (const id of [1,2]) {
-      const field = this.els['hubPort'+id];
-      field.textContent = snap.state === 'connecting' ? 'Определяю…' :
-        snap.ports[id].type ? snap.ports[id].name : this.hub.driver.seen.has(id) ? 'Свободен' : 'Нет данных';
-    }
-    const ready = type => Object.values(snap.ports).some(p => p.type === type && Number.isFinite(p.value));
-    this.els.hubDist.textContent = ready(35) ? String(snap.distance) : '—';
-    this.els.hubTilt.textContent = ready(34) ? snap.tiltName : Object.values(snap.ports).some(p => p.type === 34) ? 'Жду показания' : '—';
-    this.els.hubReconnectBtn.hidden=snap.state==='connected';
-    this.els.hubReconnectBtn.disabled=snap.state==='connecting';
-    this.els.hubDisconnectBtn.hidden=snap.state!=='connected';
-    this.els.hubDisconnectBtn.disabled = snap.state !== 'connected';
+  _hubCard(m) {
+    const row=document.createElement('div');
+    row.className='fleet-card';
+    row.innerHTML='<div class="fleet-line"><b></b><strong></strong><span></span></div><div class="fleet-ports"></div><div class="fleet-line"><button type="button" class="sensor-choice"></button><button type="button" class="drop-hub"></button></div>';
+    const [choice,drop]=row.querySelectorAll('button');
+    choice.onclick=()=>{
+      if (this.hub.busy || this._groupLocked()) return;
+      if (!m.hub.isConnected()) return this._connectHub(m);
+      this.hub.selected=m;
+      this._refreshHubUI();
+    };
+    drop.onclick=()=>{
+      if (this.hub.busy) return;
+      this.interpreter.stop();
+      this.hub.remove([m]);
+    };
+    m.row=row;
+    m.fields=[row.querySelector('b'),row.querySelector('strong'),row.querySelector('span'),row.querySelector('.fleet-ports'),choice,drop];
+    this.els.list.append(row);
+    this.els.list.scrollTop=this.els.list.scrollHeight;
   }
+
+  _refreshHubUI() {
+    const group=this.hub, online=group.online, total=online.length, locked=this._groupLocked();
+    const state=total?'connected':group.busy?'connecting':'disconnected';
+    const e=this.els;
+    e.btDot.dataset.state=state;
+    e.btnBt.classList.toggle('is-connected',!!total);
+    e.btnBt.classList.toggle('is-connecting',group.busy);
+    e.btStatusText.textContent=total?'Хабы '+total+'/10':group.busy?'Поиск…':'Нет связи';
+    e.hubName.textContent='Смарт-хабы · '+total+' из 10';
+    e.addHub.disabled=group.busy || locked || group.members.length>=10;
+    e.addHub.textContent=group.busy?'Подождите…':'+ Добавить хаб';
+    e.dropAll.disabled=group.busy || !group.members.length;
+    e.btnRun.disabled=group.busy;
+    e.hubIndicatorBtn.title='Подключено хабов: '+total+' из 10. Открыть список';
+    e.hubIndicatorBtn.setAttribute('aria-label',e.hubIndicatorBtn.title);
+    e.btnRun.title=total?'Запустить на всех хабах ('+total+')':'Запустить программу';
+    e.hint.textContent=locked?'Для изменения группы нажмите «Стоп».':group.members.length?
+      'Один запуск для всех подключённых хабов. Выберите источник сигнала для блоков датчиков.':
+      'Включите первый хаб и нажмите «Добавить хаб». Подключайте устройства по одному.';
+    for(const node of [...e.list.children]) if (!group.members.some(m=>m.row===node)) node.remove();
+    for(const m of group.members) {
+      if (!m.row) this._hubCard(m);
+      const h=m.hub, s=h.getStatusSnapshot(), up=h.isConnected(), source=up && h===group.source;
+      const [num,name,status,ports,choice,drop]=m.fields;
+      const connecting=s.state==='connecting';
+      num.textContent=String(m.number).padStart(2,'0');
+      name.textContent=m.name || s.name || 'Смарт-хаб';
+      m.row.dataset.online=String(up);
+      status.textContent=up?('● '+(Object.values(h.motors).some(v=>v.running)?'Мотор включён':'На связи')+(s.battery==null?'':' · '+s.battery+'%')):connecting?'Поиск…':'Нет связи';
+      ports.textContent=up?[1,2].map(n=>{
+        const p=s.ports[n];
+        const value=p.type===34?(Number.isFinite(p.value)?s.tiltName:'…'):p.type===35?(Number.isFinite(p.value)?s.distance:'…'):null;
+        return n+' · '+(p.type?p.name:h.driver.seen.has(n)?'Свободен':'—')+(value===null?'':' ('+value+')');
+      }).join('     '):'';
+      choice.textContent=up?(source?'✓ Источник датчиков':'Выбрать датчики'):'Подключить снова';
+      choice.setAttribute('aria-pressed',String(source));
+      choice.disabled=group.busy || locked || source;
+      drop.textContent=up?'Отключить':'Убрать';
+      drop.disabled=group.busy;
+    }
+  }
+
+
 
   _toggleHubPopover(forceState) {
     const isHidden = this.els.hubPopover.hasAttribute('hidden');
